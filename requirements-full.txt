@@ -1,0 +1,3 @@
+# Dépendances optionnelles — sous-titrage, coupe des blancs, ScriptCheck.
+# Installées par : ./install.sh --full
+faster-whisper>=1.0

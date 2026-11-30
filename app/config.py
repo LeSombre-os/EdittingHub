@@ -4,33 +4,55 @@ Toutes les constantes, chemins vers les outils externes et paramètres
 d'export sont définis ici pour être centralisés et facilement modifiables.
 """
 import os
+import shutil
+import sys
 from pathlib import Path
 
-# ── Chemin de base du workspace ───────────────────────────────────────────
-# Par défaut : le dossier parent de EdittingHub/ (les projets voisins
-# ResolveConvert/ et ResolveSubs/ y sont cherchés). Surchargeable via la
-# variable d'environnement EDITTINGHUB_WORKSPACE.
-WORKSPACE_ROOT = Path(
-    os.environ.get("EDITTINGHUB_WORKSPACE")
-    or Path(__file__).resolve().parent.parent.parent
+# ── Chemins du projet ─────────────────────────────────────────────────────
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+VENDOR_DIR = PROJECT_ROOT / "vendor"
+VENV_DIR = PROJECT_ROOT / ".venv"
+
+# ── Outils embarqués (vendor/) ────────────────────────────────────────────
+# Le dépôt est autonome : convert.py (conversion) et transcrire.py
+# (sous-titrage) sont livrés avec l'app. Un chemin absolu peut être forcé via
+# EDITTINGHUB_CONVERT_SCRIPT / EDITTINGHUB_SUBTITLES_SCRIPT.
+CONVERT_SCRIPT = Path(
+    os.environ.get("EDITTINGHUB_CONVERT_SCRIPT") or VENDOR_DIR / "convert.py"
+)
+SUBTITLES_SCRIPT = Path(
+    os.environ.get("EDITTINGHUB_SUBTITLES_SCRIPT") or VENDOR_DIR / "transcrire.py"
 )
 
-# ── Outils externes (scripts existants du workspace) ──────────────────────
-# ResolveConvert : convert.py (stdlib uniquement, ffmpeg/ffprobe requis)
-RESOLVECONVERT_DIR = WORKSPACE_ROOT / "ResolveConvert"
-CONVERT_SCRIPT = RESOLVECONVERT_DIR / "convert.py"
+# Venv du projet (créé par install.sh) : c'est là que faster-whisper est
+# installé si l'option sous-titrage l'a été. Repli : ~/.venvs/edittinghub
+# (obligatoire sur exFAT/FAT), ancien venv resolvesubs, puis python système.
+_HOME = Path(os.environ.get("HOME", ""))
 
-# ResolveSubs : transcrire.py (nécessite faster-whisper dans un venv)
-RESOLVESUBS_DIR = WORKSPACE_ROOT / "ResolveSubs"
-SUBTITLES_SCRIPT = RESOLVESUBS_DIR / "transcrire.py"
-# Venv dédié au sous-titrage (a faster-whisper installé)
-SUBTITLES_PYTHON = (
-    Path(os.environ.get("HOME", "")) / ".venvs" / "resolvesubs" / "bin" / "python"
-)
-if not SUBTITLES_PYTHON.exists():
-    SUBTITLES_PYTHON = "/usr/bin/python3"  # repli : système (sans whisper)
 
-# Interpréteur GPU : venv ROCm (torch + openai-whisper) utilisé par ResolveSubs
+def _pick_subtitles_python() -> Path:
+    """Premier venv qui contient réellement faster-whisper (sinon 1er existant).
+
+    Un simple test d'existence du paquet suffit : importer faster_whisper ici
+    coûterait plusieurs secondes au démarrage du serveur.
+    """
+    venvs = (
+        VENV_DIR,
+        _HOME / ".venvs" / "edittinghub",
+        _HOME / ".venvs" / "resolvesubs",
+    )
+    for venv in venvs:
+        if any(venv.glob("lib/python3*/site-packages/faster_whisper")):
+            return venv / "bin" / "python"
+    for venv in venvs:
+        if (venv / "bin" / "python").exists():
+            return venv / "bin" / "python"
+    return Path("/usr/bin/python3")
+
+
+SUBTITLES_PYTHON = _pick_subtitles_python()
+
+# Interpréteur GPU : venv ROCm (torch + openai-whisper) utilisé par transcrire.py
 # pour transcrire sur la RX 6600. `None` si absent → repli CPU.
 SUBTITLES_PYTHON_GPU = (
     Path(os.environ.get("HOME", "")) / ".venvs" / "tts-rocm" / "bin" / "python"
@@ -38,8 +60,9 @@ SUBTITLES_PYTHON_GPU = (
 if not SUBTITLES_PYTHON_GPU.exists():
     SUBTITLES_PYTHON_GPU = None
 
-# Python système pour convert.py (stdlib uniquement)
-CONVERT_PYTHON = "/usr/bin/python3"
+# Python pour convert.py (stdlib uniquement) : système de préférence,
+# repli sur l'interpréteur courant (venv) si /usr/bin/python3 est absent.
+CONVERT_PYTHON = shutil.which("python3") or sys.executable
 
 # ── Paramètres serveur ────────────────────────────────────────────────────
 HOST = "127.0.0.1"
@@ -47,7 +70,7 @@ PORT = 8005
 BASE_URL = f"http://{HOST}:{PORT}"
 
 # ── Dossiers de sortie par défaut (relatifs au projet) ────────────────────
-OUTPUT_ROOT = Path(__file__).resolve().parent.parent / "outputs"
+OUTPUT_ROOT = PROJECT_ROOT / "outputs"
 SCENES_DIR = OUTPUT_ROOT / "scenes"
 BEATS_DIR = OUTPUT_ROOT / "beats"
 EDL_DIR = OUTPUT_ROOT / "edl"

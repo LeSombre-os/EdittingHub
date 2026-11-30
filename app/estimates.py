@@ -22,9 +22,9 @@ _LOCK = threading.Lock()
 DEFAULTS: dict[str, dict[str, float]] = {
     # Conversion : key = "target:preset"
     "convert": {
-        "tiktok:lb": 0.13,
-        "tiktok:sq": 0.25,
-        "tiktok:hq": 0.50,
+        "export:lb": 0.13,
+        "export:sq": 0.25,
+        "export:hq": 0.50,
         "resolve:lb": 1.20,
         "resolve:sq": 2.00,
         "resolve:hq": 3.50,

@@ -189,9 +189,11 @@ def test_fcpxml() -> None:
 
 def test_fcpxml_scene_valid() -> None:
     print("\\n[2b] FCPXML scènes (dict précalculé)")
-    video = "/media/lesombre/2A14-B525/SSD_E/Opencode/_externes/test_vidéo/fragment-trailer.mp4"
-    if not os.path.isfile(video):
-        check("vidéo de fixture présente", False, video)
+    # Fixture optionnelle : n'importe quelle vidéo locale convient.
+    #   EH_TEST_VIDEO=/chemin/rush.mp4 python tests/smoke.py
+    video = os.environ.get("EH_TEST_VIDEO", "")
+    if not video or not os.path.isfile(video):
+        print("  SKIP  pas de fixture vidéo (définir EH_TEST_VIDEO=/chemin/rush.mp4)")
         return
     # Dict précalculé : inclut un plan nul et un plan hors bornes, qui doivent
     # être ignorés par cuts_document (anti-flaky : pas de scenedetect réel).

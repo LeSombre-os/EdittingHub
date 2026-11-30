@@ -46,7 +46,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app import cache, estimates, runtime
 from app.config import (DEFAULT_AUDIO_SR, DEFAULT_FPS, HOST, PORT,
-                        WORKSPACE_ROOT, check_external_tools)
+                        PROJECT_ROOT, check_external_tools)
 from app.errors import JobCancelled
 from app.media import AUDIO_EXTS, VIDEO_EXTS, probe
 from app.utils import collect_files, fmt_duration, fmt_size
@@ -64,7 +64,7 @@ app = FastAPI(
     title="EdittingHub",
     description="Hub local 100% offline pour montage vidéo — conversion, "
                 "sous-titrage, détection de plans, analyse audio.",
-    version="1.5.0",
+    version="1.6.0",
     docs_url=None,  # désactive l'UI Swagger (UI custom)
     redoc_url=None,
 )
@@ -313,8 +313,8 @@ class ConvertRequest(BaseModel):
     @field_validator("target")
     @classmethod
     def validate_target(cls, v):
-        if v not in ("resolve", "tiktok"):
-            raise ValueError("target doit être 'resolve' ou 'tiktok'")
+        if v not in ("resolve", "export"):
+            raise ValueError("target doit être 'resolve' ou 'export'")
         return v
 
     @field_validator("preset")
@@ -479,7 +479,7 @@ def _cleanup_partials(paths, target: str = "resolve") -> list[str]:
     Un arrêt brutal laisse donc un gros fichier temporaire : on le retire.
     """
     removed = []
-    outdir_name = "CONVERTIS" if target == "resolve" else "TIKTOK"
+    outdir_name = "CONVERTIS" if target == "resolve" else "EXPORT"
     for src in paths:
         if not os.path.isfile(src):
             continue
@@ -1060,7 +1060,7 @@ async def get_config():
         "version": app.version,
         "tools": tools,
         "port": PORT,
-        "workspace": str(WORKSPACE_ROOT),
+        "workspace": str(PROJECT_ROOT),
         "convert_script": str(_convert_svc.script) if _convert_svc.available() else None,
         "subtitle_script": _subtitle_svc.script if _subtitle_svc.available() else None,
         "subtitle_python": _subtitle_svc.python,
@@ -1274,8 +1274,8 @@ async def convert_scan(req: ScanRequest):
     if not _convert_svc.available():
         raise HTTPException(
             status_code=503,
-            detail=f"Script convert.py introuvable : {_convert_svc.script}. "
-            "Vérifiez que le projet ResolveConvert est présent."
+            detail=f"Script de conversion introuvable : {_convert_svc.script}. "
+            "Relancez ./install.sh (dépendances du dépôt manquantes)."
         )
     try:
         plan = _convert_svc.scan(
@@ -1320,8 +1320,8 @@ async def subtitles_scan(req: SubtitleScanRequest):
     if not _subtitle_svc.available():
         raise HTTPException(
             status_code=503,
-            detail=f"Script transcrire.py introuvable : {_subtitle_svc.script}. "
-            "Vérifiez que le projet ResolveSubs est présent."
+            detail=f"Script de sous-titrage introuvable : {_subtitle_svc.script}. "
+            "Relancez ./install.sh (dépendances du dépôt manquantes)."
         )
     try:
         plan = _subtitle_svc.scan(

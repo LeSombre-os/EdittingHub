@@ -1,12 +1,16 @@
 # EdittingHub
 
+
+![](/home/lesombre/Images/Captures%20d%E2%80%99%C3%A9cran/Capture%20d%E2%80%99%C3%A9cran%20du%202026-11-30%2020-49-45.png)
+
+
 Studio de montage **100 % local** (aucun cloud, aucune télémétrie, aucune IA
 distante) qui réunit **sept** outils autour d'une même interface web :
 
 | Module | Ce qu'il fait | Techno |
 |---|---|---|
-| **Conversion** | Convertit les rushes vers un codec montable dans DaVinci Resolve (DNxHR) ou vers du MP4 vertical (TikTok) | `ffmpeg` via `ResolveConvert/convert.py` |
-| **Sous-titrage** | Transcrit l'audio en `.srt` (faster-whisper, modèles locaux) | `ResolveSubs/transcrire.py` |
+| **Conversion** | Convertit les rushes vers un codec montable dans DaVinci Resolve (DNxHR) ou vers un MP4 prêt à publier (Export) | `ffmpeg` (`vendor/convert.py`) |
+| **Sous-titrage** | Transcrit l'audio en `.srt` (faster-whisper, modèles locaux) | `vendor/transcrire.py` |
 | **Plans** | Découpe une vidéo en plans et exporte EDL / FCPXML / CSV | PySceneDetect + OpenCV |
 | **Audio** | Détecte les *beats*, les classe en 3 rangs d'énergie et les pose en **marqueurs dans DaVinci Resolve** | Librosa |
 | **Rythme** | Monte la vidéo **au rythme de la musique** : découpe séquentielle sur les beats, plans min/max, bouclage, exports FCPXML/EDL/CSV | Librosa + logique locale |
@@ -16,19 +20,20 @@ distante) qui réunit **sept** outils autour d'une même interface web :
 Interface : un seul fichier HTML (CSS + Vanilla JS, zéro CDN, zéro framework).
 Backend : FastAPI + uvicorn, jobs asynchrones annulables.
 
-Version : **1.5**.
+Version : **1.6**.
 
 ---
 
 ## Sommaire
 
 1. [Démarrage rapide](#démarrage-rapide)
-2. [Les cinq modules](#les-cinq-modules)
+2. [Les modules](#les-modules)
 3. [Marqueurs de beats dans DaVinci Resolve](#marqueurs-de-beats-dans-davinci-resolve)
 4. [API HTTP](#api-http)
 5. [Architecture du code](#architecture-du-code)
 6. [Dépannage](#dépannage)
 7. [Limites connues](#limites-connues)
+8. [Licence](#licence)
 
 ---
 
@@ -46,30 +51,46 @@ Version : **1.5**.
 sudo apt install ffmpeg zenity
 ```
 
-### Installation
+### Installation (une commande)
 
 ```bash
+git clone <url-du-depot> EdittingHub
 cd EdittingHub
-python3 -m venv ~/.venvs/edittinghub
-~/.venvs/edittinghub/bin/pip install -r requirements.txt
+./install.sh          # (ou: bash install.sh) venv + deps + icône + menu
 ```
 
-Le projet cherche automatiquement l'interpréteur dans `~/.venvs/edittinghub/bin/python`
-et retombe sur `python3` s'il n'existe pas.
+C'est tout. Le script est relançable sans risque : il crée `.venv/`, installe
+les dépendances Python, copie le **logo** (`app/static/icon.svg`) dans le thème
+d'icônes et crée l'entrée **EdittingHub** dans le menu d'applications, avec son
+icône (clap de cinéma), son nom et sa description.
 
-Les modules **Conversion** et **Sous-titrage** appellent des scripts voisins
-(`../ResolveConvert/convert.py`, `../ResolveSubs/transcrire.py`). Le chemin est
-déduit du dossier parent par défaut ; s'ils sont ailleurs :
+> Dépôt posé sur une clé USB ou un disque **exFAT/FAT** ? Un venv n'y est pas
+> possible (pas de liens symboliques). `install.sh` bascule alors tout seul sur
+> `~/.venvs/edittinghub` ; `run.sh` cherche les deux emplacements.
+
+Le sous-titrage, la coupe des blancs et ScriptCheck utilisent Whisper
+(≈ 400 Mo de dépendances + modèles téléchargés au premier usage) :
 
 ```bash
-export EDITTINGHUB_WORKSPACE=/chemin/du/workspace
+./install.sh --full
+```
+
+Le dépôt est **autonome** : les scripts de conversion et de sous-titrage sont
+embarqués dans `vendor/`. Aucun autre projet n'est nécessaire.
+
+Pour utiliser une version externe de ces scripts :
+
+```bash
+export EDITTINGHUB_CONVERT_SCRIPT=/chemin/convert.py
+export EDITTINGHUB_SUBTITLES_SCRIPT=/chemin/transcrire.py
 ```
 
 ### Tests
 
 ```bash
-~/.venvs/edittinghub/bin/python tests/smoke.py        # 74 tests unitaires, < 1 s
-~/.venvs/edittinghub/bin/python tests/smoke.py --api  # + tests HTTP (serveur lancé, 121 tests)
+.venv/bin/python tests/smoke.py        # tests unitaires, < 1 s
+.venv/bin/python tests/smoke.py --api  # + tests HTTP (serveur sur 8005)
+# venv sur le disque système (exFAT) : ~/.venvs/edittinghub/bin/python
 ```
 
 Couvre le script DaVinci (compilation, frames entiers, collage console), le
@@ -80,19 +101,30 @@ retourne un payload complet, pas `null`).
 ### Lancement
 
 ```bash
-./run.sh          # démarre le serveur et ouvre le navigateur
-# ou
-python3 main.py   # équivalent en Python pur
+./run.sh              # démarre le serveur + ouvre la fenêtre de l'app
+./run.sh --browser    # ouvre un onglet dans le navigateur par défaut
+python3 main.py       # équivalent Python (délègue à run.sh)
 ```
 
-L'interface est servie sur **<http://127.0.0.1:8005>**.
+`run.sh` démarre le serveur puis ouvre une **fenêtre d'application** (mode
+`--app` de Chromium/Brave : pas de barre d'adresse, icône et entrée propres
+dans la barre des tâches). Si aucun navigateur Chromium n'est présent, il
+retombe sur le navigateur par défaut.
+
+Depuis le menu d'applications, cliquer sur **EdittingHub** fait exactement la
+même chose. L'interface est aussi accessible sur **<http://127.0.0.1:8005>**.
 Le serveur écoute uniquement sur `127.0.0.1` : rien n'est exposé au réseau.
+
+**Logo** : le clap de cinéma (`app/static/icon.svg`) sert de favicon, de logo
+d'en-tête dans l'interface, d'icône de fenêtre et d'icône de menu / barre des
+tâches. Pour le remplacer : écraser ce fichier puis relancer `./install.sh`
+(c'est le même SVG qui est copié dans le thème d'icônes).
 
 Pour arrêter : `./stop.sh` (ne tue que le serveur, pas le shell appelant).
 
 ---
 
-## Les cinq modules
+## Les modules
 
 ### 1. Conversion
 
@@ -101,9 +133,9 @@ Deux cibles :
 - **Resolve** — DNxHR (`.mov`), presets `lb` / `sq` / `hq`, option « conserver la 4K ».
   Indispensable sous Linux : Resolve Free n'ouvre pas le H.264 (`avc1`) de
   beaucoup de rushes.
-- **TikTok** — MP4 vertical prêt à publier.
+- **Export** — MP4 H.264/AAC prêt à publier (petit côté ≤ 1080p, fps ≤ 60).
 
-Sorties : `CONVERTIS/` et `TIKTOK/` (dans `ResolveConvert/`).
+Sorties : `CONVERTIS/` (Resolve) et `EXPORT/` (Export), créés à côté des rushes.
 
 ### 2. Sous-titrage
 
@@ -252,6 +284,7 @@ Toutes les routes sont locales (`127.0.0.1:8005`).
 |---|---|---|
 | `GET` | `/api/ping` | Sonde de disponibilité |
 | `GET` | `/api/config` | Outils détectés, valeurs par défaut |
+| `GET` | `/api/system` | CPU, GPU (sysfs AMD), RAM, charge |
 | `GET` | `/api/ls?path=…` | Explorateur de fichiers intégré |
 | `POST` | `/api/pick` | Sélecteur natif (zenity) |
 | `POST` | `/api/convert/scan` | Liste les fichiers convertibles |
@@ -259,8 +292,9 @@ Toutes les routes sont locales (`127.0.0.1:8005`).
 | `POST` | `/api/subtitles/scan` | Liste les médias à sous-titrer |
 | `POST` | `/api/subtitles/start` | Lance un job de transcription |
 | `POST` | `/api/scenes/scan` | Liste les vidéos à découper |
-| `POST` | `/api/scenes/start` | Lance un job de détection de plans |
+| `POST` | `/api/scenes/detect` | Lance un job de détection de plans |
 | `POST` | `/api/scenes/export` | Export EDL / FCPXML / CSV / ZIP |
+| `POST` | `/api/audio/scan` | Liste les médias à analyser |
 | `POST` | `/api/audio/analyze` | Lance une analyse de beats |
 | `POST` | `/api/audio/export` | Export CSV / EDL / FCPXML / script `.py` |
 | `POST` | `/api/audio/davinci/install` | Installe le script dans le menu Scripts |
@@ -320,9 +354,16 @@ curl -X POST http://127.0.0.1:8005/api/rhythm/export \
 
 ```
 EdittingHub/
-├── run.sh                     # Lanceur bash (attend /api/ping, puis ouvre le navigateur)
-├── main.py                    # Lanceur Python équivalent
-├── requirements.txt
+├── LICENSE                    # MIT
+├── install.sh                 # Installation : venv, dépendances, icône, entrée de menu
+├── run.sh                     # Lanceur (attend /api/ping, puis ouvre la fenêtre de l'app)
+├── stop.sh                    # Arrêt propre du serveur
+├── main.py                    # Lanceur Python (délègue à run.sh)
+├── requirements.txt           # Dépendances de base
+├── requirements-full.txt      # + Whisper (sous-titrage / coupe blancs / ScriptCheck)
+├── vendor/
+│   ├── convert.py             # Conversion vers Resolve (DNxHR) ou Export (MP4)
+│   └── transcrire.py          # Sous-titrage faster-whisper (CPU/GPU)
 ├── app/
 │   ├── config.py              # Chemins, constantes, détection des outils
 │   ├── server.py              # FastAPI : routes, jobs, exports
@@ -332,19 +373,27 @@ EdittingHub/
 │   ├── procs.py               # Gestion des sous-processus (killpg)
 │   ├── estimates.py           # Estimations de durée calibrées
 │   ├── errors.py              # Exceptions métier
+│   ├── runtime.py             # Budget threads, nice, sondes CPU/GPU/RAM
+│   ├── cache.py               # Cache disque des analyses coûteuses
 │   ├── utils.py               # Timecode, tailles, collecte de fichiers
 │   ├── services/
 │   │   ├── asr.py             # Transcription Whisper partagée (autotrim + ScriptCheck)
-│   │   ├── convert.py         # → ResolveConvert/convert.py
+│   │   ├── convert.py         # → vendor/convert.py
 │   │   ├── scriptcheck.py     # → ScriptCheck (ASR vs script de référence)
-│   │   ├── subtitles.py       # → ResolveSubs/transcrire.py
+│   │   ├── subtitles.py       # → vendor/transcrire.py
 │   │   ├── scene_detect.py    # → PySceneDetect
 │   │   ├── audio_beats.py     # → Librosa (analyse beats)
+│   │   ├── autotrim.py        # → Coupe des blancs et hésitations
 │   │   └── rhythm.py          # → Montage au rythme (coupes, plan, exports)
 │   └── static/
 │       ├── index.html         # Toute l'UI (CSS + JS inline)
-│       └── icon.svg
-└── outputs/                   # Scènes, beats, EDL, estimations (non versionné)
+│       └── icon.svg           # Logo : favicon, en-tête, icône de fenêtre et de menu
+├── tests/
+│   ├── smoke.py               # Tests de fumée (unitaire + --api)
+│   ├── validate_fcpxml.py     # Validation des FCPXML générés
+│   └── eval_beats_local.py    # Banc d'évaluation de la détection de beats
+└── outputs/                   # Généré à l'exécution : plans, beats, EDL,
+                               #   estimations, cache (non versionné)
 ```
 
 ### Choix techniques
@@ -366,7 +415,8 @@ EdittingHub/
 
 | Symptôme | Cause | Solution |
 |---|---|---|
-| `Le serveur n'a pas démarré` | port 8005 occupé, dépendance manquante | voir `/tmp/edittinghub.log` |
+| `Le serveur n'a pas démarré` | port 8005 occupé, dépendance manquante | `./install.sh` puis voir `~/.local/state/edittinghub/server.log` |
+| Icône générique (roue crantée) dans le dock / menu | cache du thème d'icônes obsolète | relancer `./install.sh` (il réindexe l'icône et réécrit l'entrée de menu) |
 | Boutons « Parcourir » sans effet | `zenity` absent | `sudo apt install zenity` (repli intégré automatique sinon) |
 | Sous-titrage : « aucune parole détectée » | piste instrumentale | relancer en mode `musique` |
 | Resolve n'ouvre pas un rush | H.264 non supporté (Linux, version gratuite) | convertir en DNxHR via le module **Conversion** |
@@ -378,7 +428,7 @@ EdittingHub/
 Logs utiles :
 
 ```bash
-tail -f /tmp/edittinghub.log
+tail -f ~/.local/state/edittinghub/server.log
 tail -f ~/.local/share/DaVinciResolve/logs/ResolveDebug.txt
 ```
 
@@ -391,18 +441,22 @@ tail -f ~/.local/share/DaVinciResolve/logs/ResolveDebug.txt
   le menu Scripts / la console.
 - **Rang 3** : très dense (une micro-variation tous les 2-3 dixièmes). Décoché
   par défaut pour garder une timeline lisible.
-- Le module **Conversion** et le module **Sous-titrage** dépendent de scripts
-  externes au dépôt (`ResolveConvert/`, `ResolveSubs/`). Sans eux, les modules
-  **Plans**, **Audio** et **Rythme** restent opérationnels.
+- Le module **Sous-titrage** (et **Coupe blancs** / **ScriptCheck**) exige
+  `./install.sh --full` ; sans lui ces trois modules restent indisponibles,
+  les autres fonctionnent.
 - **Montage au rythme** : ne génère pas de fichiers médias, seulement des
   timelines (FCPXML/EDL/CSV). La musique n'est pas ré-encodée, elle est
   référencée par son chemin local — les chemins doivent rester valides pour
   l'import Resolve.
-- Pas de tests automatisés dans le dépôt : la validation se fait par les
-  scénarios E2E décrits dans `AGENTS.md`.
+- Les tests de fumée (`tests/smoke.py`) couvrent les contrats backend et les
+exports ; les scénarios E2E manuels sont décrits dans `AGENTS.md`.
 
 ---
 
 ## Licence
 
-Usage personnel. Aucune donnée ne quitte la machine.
+MIT — voir [LICENSE](LICENSE). Copyright (c) 2026 lesombre.
+
+Aucune donnée ne quitte la machine : pas de cloud, pas de télémétrie, aucun
+appel réseau en dehors du `pip install` d'installation et du téléchargement
+initial des modèles Whisper (si `--full`).

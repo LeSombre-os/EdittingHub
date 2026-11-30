@@ -1,4 +1,4 @@
-"""Hub de Sous-titrage — redirige vers ResolveSubs/transcrire.py par sous-processus.
+"""Hub de Sous-titrage — redirige vers vendor/transcrire.py par sous-processus.
 
 Ce service wrappe le script de transcription existant (faster-whisper) sans le
 modifier. Il orchestre :
@@ -27,12 +27,12 @@ _RE_SUMMARY = re.compile(
     r"Terminé.*?: (\d+) transcrits?, (\d+) déjà OK, (\d+) échecs"
 )
 _RE_HEADER = re.compile(
-    r"ResolveSubs\s*—\s*(\d+) fichier\(s\), langue=(\w+), modèle=(\w+)"
+    r"EdittingHub sous-titres\s*—\s*(\d+) fichier\(s\), langue=(\w+), modèle=(\w+)"
 )
 
 
 class SubtitleService:
-    """Orchestration des sous-titres via ResolveSubs."""
+    """Orchestration des sous-titres via vendor/transcrire.py."""
 
     # Modèles whisper disponibles
     MODELS = ("base", "small", "medium", "turbo", "large-v3")
@@ -147,8 +147,8 @@ class SubtitleService:
         """
         if not self.available():
             raise RuntimeError(
-                f"Script introuvable : {self.script}. "
-                "Vérifiez que le projet ResolveSubs est présent."
+                f"Script de sous-titrage introuvable : {self.script}. "
+                "Relancez ./install.sh."
             )
         cmd = [self.python, self.script, "--estimate",
                "--language", language, "--model", model]
@@ -290,7 +290,7 @@ class SubtitleService:
         except FileNotFoundError:
             raise RuntimeError(
                 f"Python introuvable : {python}. "
-                "Vérifiez que le venv resolvesubs est installé."
+                "Lancez ./install.sh --full pour le sous-titrage."
             )
 
         with self._lock:

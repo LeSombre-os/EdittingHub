@@ -8,16 +8,22 @@ d'une app web locale (FastAPI backend + interface statique).
 ## Architecture
 ```
 EdittingHub/
-├── run.sh                    # Lanceur bash : démarre le serveur + ouvre le navigateur
+├── LICENSE                   # MIT (Copyright 2026 lesombre)
+├── install.sh                # Installation 1 commande : venv, deps, icône, entrée de menu
+├── run.sh                    # Lanceur : serveur + fenêtre d'app (Chromium --app)
 ├── stop.sh                   # Arrêt propre (évite le pkill qui tue le shell)
-├── main.py                   # Point d'entrée Python (alternative à run.sh)
-├── tests/smoke.py            # 74 tests de fumée (script DaVinci, FCPXML, exports, API, rythme)
-├── tests/smoke.py --api      # + tests HTTP (serveur sur 8005, 121 tests)
-├── requirements.txt          # Dépendances Python
+├── main.py                   # Point d'entrée Python (délègue à run.sh)
+├── tests/smoke.py            # Tests de fumée (DaVinci, FCPXML, exports, rythme)
+├── tests/smoke.py --api      # + tests HTTP (serveur sur 8005)
+├── requirements.txt          # Dépendances de base
+├── requirements-full.txt     # + faster-whisper (sous-titrage / coupe blancs / ScriptCheck)
+├── vendor/                   # Scripts embarqués (dépôt autonome)
+│   ├── convert.py            # Conversion Resolve (DNxHR) / Export (MP4)
+│   └── transcrire.py         # Sous-titrage faster-whisper (CPU/GPU)
 ├── app/
 │   ├── config.py             # Configuration : chemins, constantes, vérif outils
 │   ├── utils.py              # Utilitaires : timecode, formatage, parsing
-│   ├── server.py             # Application FastAPI + routes API (v1.5.0)
+│   ├── server.py             # Application FastAPI + routes API (v1.6.0)
 │   ├── davinci.py            # Script marqueurs Resolve + installation menu Scripts
 │   ├── fcpxml.py             # FCPXML 1.9 (marqueurs beats, découpe de plans, montage rythme)
 │   ├── media.py              # ffprobe : durée, codecs, dimensions
@@ -28,34 +34,47 @@ EdittingHub/
 │   ├── cache.py              # Cache disque des analyses coûteuses
 │   ├── services/
 │   │   ├── asr.py            # Transcription Whisper partagée (autotrim + ScriptCheck, worker dédié)
-│   │   ├── convert.py        # Hub Conversion  → subprocess vers ResolveConvert/convert.py
+│   │   ├── convert.py        # Hub Conversion  → subprocess vers vendor/convert.py
 │   │   ├── scriptcheck.py    # Hub ScriptCheck → ASR vs script de référence (difflib)
-│   │   ├── subtitles.py      # Hub Sous-titrage → subprocess vers ResolveSubs/transcrire.py
+│   │   ├── subtitles.py      # Hub Sous-titrage → subprocess vers vendor/transcrire.py
 │   │   ├── scene_detect.py   # Découpage plans → PySceneDetect (scenedetect 0.7.x)
 │   │   ├── audio_beats.py    # Analyse audio → Librosa 1.0 (enveloppe fine partagée, vectorisée)
 │   │   └── rhythm.py         # Montage au rythme → coupes séquentielles, plan, exports
 │   └── static/
-│       ├── index.html        # Interface web (CSS inline + Vanilla JS, 0 CDN) (v1.5)
+│       ├── index.html        # Interface web (CSS inline + Vanilla JS, 0 CDN) (v1.6)
 │       └── icon.svg          # Icône du projet (en-tête web, favicon, menu apps)
 ```
 
-## Démarrage
+## Installation & démarrage
 ```bash
 cd EdittingHub
-./run.sh              # ou : python3 main.py
+./install.sh          # venv .venv + deps + icône + entrée de menu (idempotent)
+./install.sh --full   # + faster-whisper (sous-titrage / coupe blancs / ScriptCheck)
+./run.sh              # serveur + fenêtre d'app (élargit --browser pour un onglet)
 ```
-→ ouvre http://127.0.0.1:8005 dans le navigateur par défaut.
+→ le serveur écoute sur http://127.0.0.1:8005 (127.0.0.1 uniquement).
+
+`run.sh` ouvre une **fenêtre d'application** via le mode `--app` de
+Chromium/Brave (profil isolé dans `~/.local/share/edittinghub/profile`,
+`--class=EdittingHub` pour que l'entrée de menu et l'icône correspondent).
+Repli : `xdg-open`. Log serveur : `~/.local/state/edittinghub/server.log`.
+Le dépôt est autonome : `app/config.py` pointe sur `vendor/convert.py` et
+`vendor/transcrire.py` (surcharge possible par `EDITTINGHUB_CONVERT_SCRIPT` /
+`EDITTINGHUB_SUBTITLES_SCRIPT`). `EDITTINGHUB_WORKSPACE` n'existe plus.
 
 ## Modules
 
 ### 1. Hub de Conversion
-- Wrappe `ResolveConvert/convert.py` par subprocess (`python3 convert.py`)
-- Paramètres : target (resolve/tiktok), preset (lb/sq/hq), keep_4k, force, jobs
-- Sortie : `CONVERTIS/` (Resolve) ou `TIKTOK/` (mp4)
+- Wrappe `vendor/convert.py` par subprocess (`python3 vendor/convert.py`)
+- Paramètres : target (resolve/export), preset (lb/sq/hq), keep_4k, force, jobs
+- Sortie : `CONVERTIS/` (Resolve) ou `EXPORT/` (mp4)
+- Le terme « TikTok » a été retiré du produit en v1.6 : la cible s'appelle
+  **export** partout (API, UI, dossiers). Ne pas le réintroduire.
 
 ### 2. Hub de Sous-titrage
-- Wrappe `ResolveSubs/transcrire.py` par subprocess
-- Utilise le venv `resolvesubs` (faster-whisper) ou python3 système
+- Wrappe `vendor/transcrire.py` par subprocess
+- Utilise le venv du projet `.venv` (faster-whisper), repli `~/.venvs/resolvesubs`
+  puis python3 système (sans whisper → module indisponible)
 - Paramètres : language, model, device, offset, mode, music, prompt
 - Sortie : `SOUS_TITRES/<nom>.srt`
 
@@ -78,7 +97,7 @@ cd EdittingHub
 - Export FCPXML : plans vidéo + musique sur piste liée (`lane="-1"`), importable par Resolve.
 - 100 % local, aucune inférence LLM, aucun upload.
 
-### 5. Marqueurs DaVinci Resolve (`app/davinci.py`)
+### 6. Marqueurs DaVinci Resolve (`app/davinci.py`)
 - **L'import FCPXML/EDL ne restitue PAS les marqueurs dans Resolve Free Linux.**
   Ne pas promettre le contraire : c'est une limite de l'importeur, pas de l'export.
 - Voie fiable = API Python **interne** (`resolve` fourni par la console / le menu
@@ -91,7 +110,7 @@ cd EdittingHub
   puis le fichier est relu à chaque clic (pas besoin de redémarrer).
 - Endpoint : `POST /api/audio/davinci/install` (`job_id`, `fps`, `ranks`, `file_index`).
 
-### 6. Coupe des blancs et hésitations (`app/services/autotrim.py`)
+### 7. Coupe des blancs et hésitations (`app/services/autotrim.py`)
 - Détecte les silences (librosa split, top_db=35) et les hésitations
   (« euh… », « hmm… », « um… ») via faster-whisper/Whisper (GPU si venv
   ROCm, sinon CPU).
@@ -102,7 +121,7 @@ cd EdittingHub
   (silences) + GPU/CPU (Whisper).
 - Routes : `POST /api/autotrim/scan`, `POST /api/autotrim/start`.
 
-### 7. ScriptCheck (`app/services/scriptcheck.py`)
+### 8. ScriptCheck (`app/services/scriptcheck.py`)
 - Compare un script de travail (texte de référence) à ce qui est réellement dit
   dans le rush (ASR via `app.services.asr`).
 - Rapport : couverture %, mots du script / dits, écarts d'ordre (difflib),
@@ -192,8 +211,10 @@ curl -X POST http://127.0.0.1:8005/api/audio/davinci/install \
 Tests de fumée (à lancer après toute modif backend) :
 
 ```bash
-~/.venvs/edittinghub/bin/python tests/smoke.py        # unitaire, < 1 s (74 tests)
-~/.venvs/edittinghub/bin/python tests/smoke.py --api  # + HTTP (serveur sur 8005, 121 tests)
+.venv/bin/python tests/smoke.py        # unitaire, < 1 s
+.venv/bin/python tests/smoke.py --api  # + HTTP (serveur sur 8005)
+# venv système si le dépôt est en exFAT : ~/.venvs/edittinghub/bin/python
+# fixture vidéo optionnelle : EH_TEST_VIDEO=/chemin/rush.mp4 (sinon test ignoré)
 ```
 
 Vérifier un script généré sans Resolve :
@@ -231,8 +252,28 @@ grep -n '^[[:space:]]\+[^#]' <fichier>.py   # doit être vide (aucune ligne inde
   ce texte exact).
 - Un trailer purement instrumental fait échouer le sous-titrage avec
   « aucune parole détectée » : comportement normal, relancer en mode musique.
-- `run.sh` attend que `/api/ping` réponde (max 20 s) avant d'ouvrir le navigateur ;
+- `run.sh` attend que `/api/ping` réponde (max 20 s) avant d'ouvrir la fenêtre ;
   ne pas revenir à un `sleep` fixe.
+- `pkill -f "…/profile"` peut tuer le shell appelant (le motif est dans sa propre
+  ligne de commande) : utiliser un motif crocheté, ex. `[p]rofile`.
+- **Le nom du fichier `.desktop` doit être identique au `--class` de `run.sh`**
+  (`EdittingHub` ↔ `EdittingHub.desktop`). GNOME/Chromium associent la fenêtre à
+  son entrée (donc à son icône) par ce nom ; `edittinghub.desktop` en minuscules
+  ne matchait pas → roue d'engrenage générique.
+- **Cache d'icônes** : `gtk-update-icon-cache -f -t` se lance sur la **racine**
+  du thème (`…/icons/hicolor`), jamais sur `…/hicolor/scalable` : sinon l'icône
+  ajoutée n'est pas indexée (même symptôme de roue crantée).
+- L'entrée générée utilise un `Icon=` **absolu** (chemin du SVG installé) pour
+  ne dépendre ni du cache ni de la résolution de thème. Le SVG est aussi copié
+  dans `hicolor/scalable/apps/edittinghub.svg` pour les autres consommateurs.
+- Le logo est un seul fichier : `app/static/icon.svg` (favicon + en-tête UI +
+  icône de fenêtre + icône de menu). `Pixbuf`/`librsvg` le rend correctement à
+  toutes les tailles (vérifié 128 et 256 px).
+- **Le workspace vit sur exFAT** (`/media/lesombre/2A14-B525`) : `python3 -m venv`
+  y échoue (`Operation not permitted: 'lib' -> '.venv/lib64'`, pas de lien
+  symbolique). `install.sh` bascule alors sur `~/.venvs/edittinghub`, et
+  `run.sh` + `app/config.py` cherchent **les deux**. Ne jamais coder en dur un
+  seul chemin de venv.
 - **Ne jamais importer `DaVinciResolveScript` / charger `fusionscript.so` dans un
   script exécuté *dans* Resolve** : double chargement → `SIGSEGV` (Signal 11).
   Le script généré réutilise `resolve` via `globals()` → `bmd` → `sys.modules['fusionscript']`.
@@ -316,4 +357,28 @@ grep -n '^[[:space:]]\+[^#]' <fichier>.py   # doit être vide (aucune ligne inde
   directe, `scenes`/`audio`/`rhythm` claiment un créneau de job, version
   bumpée à 1.5.0 (serveur + footer UI).
 - **Tests** : +23 tests API (convert/autotrim/scriptcheck scans, davinci_install
-  payload + script compile + zéro ligne indentée), 47 tests API et 121 totaux (`--api`).
+  payload + script compile + zéro ligne indentée), 115 tests totaux (`--api`).
+
+## Nouveautés (v1.6.0)
+- **Lancement comme une application** : `run.sh` ouvre une fenêtre autonome
+  (`--app`) au lieu d'un onglet, avec profil isolé et `--class=EdittingHub`
+  (icône + entrée de menu correctes). `--browser` force l'onglet.
+- **`install.sh`** : installation en une commande (venv `.venv`, dépendances,
+  icône dans `hicolor`, `.desktop` généré avec chemins absolus,
+  `update-desktop-database`). Idempotent. `--full` ajoute faster-whisper.
+- **Logo / icône de menu** : entrée renommée `EdittingHub.desktop` (identique au
+  `--class`), `Icon=` absolu vers `hicolor/scalable/apps/edittinghub.svg`, cache
+  d'icônes régénéré à la racine du thème. Corrige la roue crantée générique
+  affichée par le dock.
+- **Dépôt autonome** : `vendor/convert.py` et `vendor/transcrire.py` embarqués
+  (plus de dépendance à `../ResolveConvert` / `../ResolveSubs`,
+  `EDITTINGHUB_WORKSPACE` supprimé). Le worker `gpu_worker.py` de ResolveSubs
+  n'était importé par personne : supprimé plutôt que copié.
+- **Licence MIT** (`LICENSE`, copyright 2026 lesombre), section « Licence » du
+  README mise à jour.
+- **« TikTok » → « Export »** : cible API `export`, dossier `EXPORT/`,
+  ratios d'estimation `export:*`, libellé UI « 📤 Export ». Aucune occurrence
+  du mot dans le produit.
+- **`main.py`** réduit à une délégation à `run.sh` (une seule logique de
+  démarrage).
+- **Version** : 1.6.0 (serveur + footer UI).

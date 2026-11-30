@@ -1,4 +1,4 @@
-"""Hub de Conversion — redirige vers ResolveConvert/convert.py par sous-processus.
+"""Hub de Conversion — redirige vers vendor/convert.py par sous-processus.
 
 Ce service wrappe le script de conversion existant sans le modifier.
 Il orchestre :
@@ -26,12 +26,12 @@ _RE_SUMMARY = re.compile(
     r"Terminé.*?: (\d+) convertis, (\d+) déjà OK, (\d+) échecs"
 )
 _RE_HEADER = re.compile(
-    r"ResolveConvert\s*—\s*(\d+) fichier\(s\), cible=(\w+), preset (\S+), jobs=(\d+)"
+    r"EdittingHub conversion\s*—\s*(\d+) fichier\(s\), cible=(\w+), preset (.+?), jobs=(\d+)"
 )
 
 
 class ConvertService:
-    """Orchestration des conversions vidéo via ResolveConvert."""
+    """Orchestration des conversions vidéo via vendor/convert.py."""
 
     def __init__(self):
         self.script = str(CONVERT_SCRIPT)
@@ -61,8 +61,8 @@ class ConvertService:
         """
         if not self.available():
             raise RuntimeError(
-                f"Script introuvable : {self.script}. "
-                "Vérifiez que le projet ResolveConvert est présent."
+                f"Script de conversion introuvable : {self.script}. "
+                "Relancez ./install.sh."
             )
         cmd = [self.python, self.script, "--estimate",
                "--target", target, "--preset", preset]
@@ -98,7 +98,7 @@ class ConvertService:
 
         Args:
             paths : liste de chemins à convertir
-            target : 'resolve' ou 'tiktok'
+            target : 'resolve' ou 'export'
             preset : 'lb', 'sq', ou 'hq'
             keep_4k : garder la résolution 4K (cible resolve)
             force : reconvertir même si la sortie existe
