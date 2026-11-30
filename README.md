@@ -1,8 +1,6 @@
 # EdittingHub
 
-
-![](/home/lesombre/Images/Captures%20d%E2%80%99%C3%A9cran/Capture%20d%E2%80%99%C3%A9cran%20du%202026-11-30%2020-49-45.png)
-
+<img width="1073" height="967" alt="Capture d’écran du 2026-11-30 20-49-45" src="https://github.com/user-attachments/assets/a546e3a3-fba8-451e-bdba-0d23f71e1ba9" />
 
 Studio de montage **100 % local** (aucun cloud, aucune télémétrie, aucune IA
 distante) qui réunit **sept** outils autour d'une même interface web :
