@@ -178,6 +178,23 @@ input[type=number]{max-width:110px}
 .note.err{background:rgba(255,107,107,.1);border-color:rgba(255,107,107,.33);color:#ffb3b3}
 .note .nt{white-space:pre-wrap;word-break:break-word}
 
+/* ── Réécriture SRT : intro, aides, aperçu ───────────────── */
+.rwintro{margin:-6px 0 2px;font-size:13px;color:var(--mut);line-height:1.55;max-width:80ch}
+.rwintro code,.rwhint code{background:var(--card2);border:1px solid var(--line);
+  border-radius:5px;padding:1px 5px;font-size:11.5px}
+.rwhint{font-size:11.5px;color:var(--dim);line-height:1.4;margin-top:5px}
+.rwprev{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px}
+@media (max-width:820px){.rwprev{grid-template-columns:1fr}}
+.rwprev-col{background:var(--card2);border:1px solid var(--line);
+  border-radius:var(--r2);overflow:hidden}
+.rwprev-h{padding:7px 11px;font-size:10.5px;text-transform:uppercase;letter-spacing:.7px;
+  color:var(--mut);border-bottom:1px solid var(--line);display:flex;gap:8px;
+  justify-content:space-between;align-items:center}
+.rwprev-h span{text-transform:none;letter-spacing:0;color:var(--dim);font-size:11px}
+.rwprev-body{margin:0;padding:10px 11px;min-height:92px;max-height:220px;overflow:auto;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:11.5px;line-height:1.55;color:var(--txt);white-space:pre-wrap}
+
 /* ── Progress ───────────────────────────────────────────── */
 .bar{height:8px;background:var(--card2);border-radius:999px;overflow:hidden;margin:14px 0 4px}
 .bar i{display:block;height:100%;width:0;border-radius:999px;
@@ -489,10 +506,65 @@ footer{text-align:center;color:var(--dim);font-size:11.5px;margin-top:34px;
   </div>
 
   <div class="card" data-mod="subtitles">
+    <h2>Réécriture des sous-titres</h2>
+    <p class="rwintro">À la fin de la transcription, <b>tout le lot</b> de <code>.srt</code> est
+      réécrit d'un coup : blocs de 1–2 mots qui vont ensemble, ponctuation retirée,
+      timecodes recollés sans trou. L'original reste à côté en <code>.orig.srt</code>.</p>
+    <div class="option">
+      <input type="checkbox" id="subRewrite" checked>
+      <label for="subRewrite">Réécrire automatiquement après la transcription</label>
+    </div>
+    <div class="fields">
+      <div class="inp-group">
+        <label class="label" for="subRwMode">Découpage des mots</label>
+        <select id="subRwMode">
+          <option value="rules">Par règles — instantané</option>
+          <option value="llm">Par IA locale — plus fin, plus lent</option>
+        </select>
+        <div class="rwhint">Règles : unités grammaticales (« la maison », « c'est »).
+          IA locale : frontières proposées par le modèle, réponse douteuse → règles.</div>
+      </div>
+      <div class="inp-group">
+        <label class="label" for="subRwWords">Mots par bloc</label>
+        <input id="subRwWords" type="number" min="1" max="2" value="2">
+        <div class="rwhint">1 ou 2</div>
+      </div>
+      <div class="inp-group">
+        <label class="label" for="subRwChars">Caractères par ligne</label>
+        <input id="subRwChars" type="number" min="6" max="60" value="18">
+        <div class="rwhint">Retour à la ligne entre deux mots</div>
+      </div>
+      <div class="inp-group">
+        <label class="label" for="subRwLines">Lignes par bloc</label>
+        <input id="subRwLines" type="number" min="1" max="4" value="2">
+        <div class="rwhint">2 = standard sous-titres</div>
+      </div>
+    </div>
+    <div class="option">
+      <input type="checkbox" id="subRwMask" checked>
+      <label for="subRwMask">Masquer les gros mots par <code>*****</code></label>
+    </div>
+
+    <div class="rwprev">
+      <div class="rwprev-col">
+        <div class="rwprev-h">Avant · sortie Whisper</div>
+        <pre id="subRwBefore" class="rwprev-body">…</pre>
+      </div>
+      <div class="rwprev-col">
+        <div class="rwprev-h">Après · <span id="subRwStats">aperçu avec ces réglages</span></div>
+        <pre id="subRwAfter" class="rwprev-body">…</pre>
+      </div>
+    </div>
+    <div id="subRwHelp" class="note" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card" data-mod="subtitles">
     <h2>Exécution</h2>
     <div class="btn-flex">
       <button class="btn btn-ghost" type="button" onclick="scanSubtitles()">🔍 Vérifier</button>
       <button class="btn btn-primary" type="button" id="subGo" onclick="startSubtitles()" disabled>🎙️ Transcrire</button>
+      <button class="btn btn-ghost" type="button" id="subRwGo" onclick="rewriteSubtitles()"
+              title="Réécrit les .srt déjà présents, sans retranscrire">♻️ Réécrire les SRT</button>
       <button class="btn btn-danger btn-sm hidden" type="button" id="subCancel" onclick="cancelJob('sub')">Arrêter</button>
     </div>
     <div id="subMsg" aria-live="polite"></div>
@@ -934,7 +1006,7 @@ OK - marqueurs ajoutes sur la timeline active.</pre>
   </div>
 </section>
 
-  <span>EdittingHub v1.6 · 100 % local</span>
+  <span>EdittingHub v1.8 · 100 % local</span>
   <span class="tool-status" id="toolStatus"></span>
   <span class="system-status" id="systemStatus"></span>
 </footer>
@@ -1134,6 +1206,14 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
+  // Aperçu de réécriture : il suit les réglages en direct.
+  ['subRwWords', 'subRwChars', 'subRwLines', 'subRwMask', 'subRwMode'].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('input', scheduleRewritePreview);
+    el.addEventListener('change', scheduleRewritePreview);
+  });
+
   // Suivi global : ce qui tourne **quel que soit l'onglet** ouvert
   setInterval(pollDock, 900);
   setTimeout(pollDock, 300);
@@ -1150,10 +1230,73 @@ async function loadConfig(){
     if (!r.ok) throw new Error('HTTP ' + r.status);
     S.config = await r.json();
     renderToolStatus(S.config.tools || {});
+    renderRewriteHelp(S.config.srt_rewrite || {});
     updateModuleAvailability();
   } catch (e) {
     const el = $('toolStatus');
     if (el) el.innerHTML = '<span class="n">✗ configuration indisponible</span>';
+  }
+}
+/* État du regroupement LLM local, affiché sous les réglages de réécriture. */
+function renderRewriteHelp(info){
+  const el = $('subRwHelp');
+  if (!el) return;
+  const llm = info.llm || {};
+  const model = llm.model ? String(llm.model).split('/').pop() : '';
+  if (llm.available){
+    el.innerHTML = `<div class="note okn">🧠 <b>IA locale prête</b> · ${escapeHtml(model || 'modèle')} · ${escapeHtml(llm.url || '')}. Elle ne décide que des frontières de mots ; le texte, la ponctuation et les timecodes restent calculés par le code.</div>`;
+  } else if (llm.installed){
+    el.innerHTML = `<div class="note info">🧠 <b>IA locale installée</b> (${escapeHtml(model || 'modèle')}) : elle démarrera au premier lancement de la réécriture, puis s'arrêtera avec l'app.</div>`;
+  } else {
+    el.innerHTML = '<div class="note info">💡 <b>IA locale non installée</b> : '
+      + 'le mode « Règles » fonctionne déjà. Pour l\'activer : '
+      + '<code>./install.sh</code> (télécharge llama-server + le modèle), '
+      + 'puis <code>./install.sh --no-llm</code> pour l\'éviter.</div>';
+  }
+  scheduleRewritePreview();
+}
+
+/* Réglages de réécriture : une seule source pour l'aperçu et les deux actions. */
+function rwOptions(){
+  return {
+    max_words: clampInt($('subRwWords').value, 1, 2, 2),
+    max_chars: clampInt($('subRwChars').value, 6, 60, 18),
+    max_lines: clampInt($('subRwLines').value, 1, 4, 2),
+    mask: $('subRwMask').checked,
+  };
+}
+
+/* Secondes → « HH:MM:SS,mmm » pour l'aperçu. */
+function srtTime(sec){
+  const s = Math.max(0, Number(sec) || 0);
+  const p = (n, w = 2) => String(Math.floor(n)).padStart(w, '0');
+  return `${p(s / 3600)}:${p((s % 3600) / 60)}:${p(s % 60)},${p((s % 1) * 1000 + 0.5, 3)}`;
+}
+
+let rwPreviewTimer = null;
+function scheduleRewritePreview(){
+  clearTimeout(rwPreviewTimer);
+  rwPreviewTimer = setTimeout(updateRewritePreview, 220);
+}
+
+/* Aperçu réel « avant / après » produit par le moteur, avec les réglages en cours. */
+async function updateRewritePreview(){
+  const before = $('subRwBefore'), after = $('subRwAfter'), st = $('subRwStats');
+  if (!before || !after) return;
+  try {
+    const q = new URLSearchParams(rwOptions()).toString();
+    const r = await fetch('/api/subtitles/rewrite/preview?' + q, { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    const blocks = d.after || [];
+    before.textContent = (d.before || '').trim();
+    after.textContent = blocks.slice(0, 6).map((c) =>
+      `${srtTime(c.start)} → ${srtTime(c.end)}\n${c.text}`).join('\n\n')
+      + (blocks.length > 6 ? `\n… ${blocks.length - 6} bloc(s) de plus` : '');
+    if (st) st.textContent = `${blocks.length} blocs · ${(d.stats || {}).words || 0} mots`
+      + ((d.stats || {}).masked ? ` · ${d.stats.masked} masqué(s)` : '');
+  } catch (e) {
+    after.textContent = 'Aperçu indisponible : ' + (e.message || e);
   }
 }
 function renderToolStatus(t){
@@ -1553,8 +1696,48 @@ async function startSubtitles(){
     prompt: null,
     force: $('subForce').checked,
     jobs: 1,
+    rewrite: $('subRewrite').checked,
+    rewrite_mode: $('subRwMode').value,
+    rewrite_max_words: rwOptions().max_words,
+    rewrite_max_chars: rwOptions().max_chars,
+    rewrite_max_lines: rwOptions().max_lines,
+    rewrite_mask: rwOptions().mask,
   };
   beginJob('sub', '/api/subtitles/start', cfg, S.sub.scan && S.sub.scan.estimate);
+}
+
+/* Réécriture seule des .srt existants (aucune retranscription). */
+async function rewriteSubtitles(){
+  if (!S.sub.paths.length){ toast('Ajoutez au moins un fichier (ou son dossier).', 'err'); return; }
+  const btn = $('subRwGo');
+  if (btn) btn.disabled = true;
+  setMsg('sub', '<div class="note info">♻️ <span class="nt">Réécriture des sous-titres…</span></div>');
+  try {
+    const rep = await postJSON('/api/subtitles/rewrite', {
+      paths: S.sub.paths,
+      mode: $('subRwMode').value,
+      ...rwOptions(),
+    });
+    const files = rep.files || [];
+    const ok = files.filter((f) => f.ok);
+    const ko = files.filter((f) => !f.ok);
+    const blocks = ok.reduce((n, f) => n + ((f.stats && f.stats.cues_out) || 0), 0);
+    const masked = ok.reduce((n, f) => n + ((f.stats && f.stats.masked) || 0), 0);
+    const llmNote = rep.llm_fallback
+      ? ` · LLM sans réponse valide sur ${rep.llm_fallback} fichier(s) → règles`
+      : (rep.llm_used ? ` · LLM : ${rep.llm_used} fichier(s)` : '');
+    const cls = ko.length ? 'warn' : 'okn';
+    setMsg('sub', `<div class="note ${cls}">${ko.length ? '⚠️' : '✅'} <span class="nt">${ok.length} SRT réécrit(s) · ${blocks} blocs${masked ? ` · ${masked} mot(s) masqué(s)` : ''}${llmNote}</span></div>`);
+    if (ko.length){
+      toast(`${ko.length} échec(s) : ${escapeHtml((ko[0].src || '').split('/').pop())} — ${escapeHtml(ko[0].error || '')}`, 'err');
+    } else {
+      toast('Sous-titres réécrits.', 'ok');
+    }
+  } catch (e) {
+    setMsg('sub', errNote(e.message || e));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 /* ── Détection de plans (lot) ───────────────────────────────────────────── */
@@ -2281,7 +2464,7 @@ Object.assign(window, {
   browseFiles, browseFolder, openBrowser, closeBrowser, browse,
   pickFile, addDirFromBrowser,
   setConvTarget, setConvPreset, scanConvert, startConvert,
-  scanSubtitles, startSubtitles,
+  scanSubtitles, startSubtitles, rewriteSubtitles,
   scanScenes, startSceneDetect, selectSceneFile,
   scanAudio, startAudioAnalyze, selectAudioFile,
   cancelJob, exportScenes, exportScenesZip, exportBeats, exportBeatsZip,

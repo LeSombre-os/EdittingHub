@@ -9,11 +9,12 @@ d'une app web locale (FastAPI backend + interface statique).
 ```
 EdittingHub/
 ├── LICENSE                   # MIT (Copyright 2026 lesombre)
-├── install.sh                # Installation 1 commande : venv, deps, icône, entrée de menu
+├── install.sh                # Installation 1 commande : venv, deps, icône, menu, LLM local
 ├── run.sh                    # Lanceur : serveur + fenêtre d'app (Chromium --app)
 ├── stop.sh                   # Arrêt propre (évite le pkill qui tue le shell)
 ├── main.py                   # Point d'entrée Python (délègue à run.sh)
 ├── tests/smoke.py            # Tests de fumée (DaVinci, FCPXML, exports, rythme)
+├── tests/test_srt_rewrite.py # Tests du moteur de réécriture SRT (règles + LLM, hors ligne)
 ├── tests/smoke.py --api      # + tests HTTP (serveur sur 8005)
 ├── requirements.txt          # Dépendances de base
 ├── requirements-full.txt     # + faster-whisper (sous-titrage / coupe blancs / ScriptCheck)
@@ -23,7 +24,7 @@ EdittingHub/
 ├── app/
 │   ├── config.py             # Configuration : chemins, constantes, vérif outils
 │   ├── utils.py              # Utilitaires : timecode, formatage, parsing
-│   ├── server.py             # Application FastAPI + routes API (v1.6.0)
+│   ├── server.py             # Application FastAPI + routes API (v1.8.0)
 │   ├── davinci.py            # Script marqueurs Resolve + installation menu Scripts
 │   ├── fcpxml.py             # FCPXML 1.9 (marqueurs beats, découpe de plans, montage rythme)
 │   ├── media.py              # ffprobe : durée, codecs, dimensions
@@ -39,7 +40,8 @@ EdittingHub/
 │   │   ├── subtitles.py      # Hub Sous-titrage → subprocess vers vendor/transcrire.py
 │   │   ├── scene_detect.py   # Découpage plans → PySceneDetect (scenedetect 0.7.x)
 │   │   ├── audio_beats.py    # Analyse audio → Librosa 1.0 (enveloppe fine partagée, vectorisée)
-│   │   └── rhythm.py         # Montage au rythme → coupes séquentielles, plan, exports
+│   │   ├── rhythm.py         # Montage au rythme → coupes séquentielles, plan, exports
+│   │   └── srt_rewrite.py    # Réécriture SRT : règles déterministes + regroupement LLM local
 │   └── static/
 │       ├── index.html        # Interface web (CSS inline + Vanilla JS, 0 CDN) (v1.6)
 │       └── icon.svg          # Icône du projet (en-tête web, favicon, menu apps)
@@ -48,16 +50,33 @@ EdittingHub/
 ## Installation & démarrage
 ```bash
 cd EdittingHub
-./install.sh          # venv .venv + deps + icône + entrée de menu (idempotent)
+./install.sh          # venv .venv + deps + icône + menu + LLM local (idempotent)
 ./install.sh --full   # + faster-whisper (sous-titrage / coupe blancs / ScriptCheck)
-./run.sh              # serveur + fenêtre d'app (élargit --browser pour un onglet)
+./install.sh --no-llm # sans llama-server ni modèle : regroupement par règles seules
+./run.sh              # serveur + fenêtre d'app (--browser pour un onglet)
 ```
+
+**LLM local automatique (v1.8)** : `install.sh` pose `llama-server` (build
+Vulkan si `libvulkan.so.1` est présent, sinon CPU générique) dans
+`~/.local/share/edittinghub/llama/` et Qwen2.5-1.5B-Instruct Q4_K_M (~1,1 Go)
+dans `~/.local/share/edittinghub/models/`. `app/server.py::_find_llama_server`
+et `srt_rewrite._MODEL_DIRS` cherchent ces dossiers (le dossier géré par l'app
+est **prioritaire** sur un GGUF quelconque de `~/Téléchargements`).
 → le serveur écoute sur http://127.0.0.1:8005 (127.0.0.1 uniquement).
 
 `run.sh` ouvre une **fenêtre d'application** via le mode `--app` de
 Chromium/Brave (profil isolé dans `~/.local/share/edittinghub/profile`,
 `--class=EdittingHub` pour que l'entrée de menu et l'icône correspondent).
 Repli : `xdg-open`. Log serveur : `~/.local/state/edittinghub/server.log`.
+
+**App « normale » (v1.7)** : `install_desktop_entry()` vit dans `run.sh` et est
+rejouée à **chaque lancement** (icône + `EdittingHub.desktop` avec `Exec`,
+`TryExec`, `Path` et `Icon` absolus régénérés) → le dépôt peut être déplacé,
+l'entrée reste valide. `install.sh` ne fait qu'appeler
+`./run.sh --install-desktop` (une seule implémentation, plus de duplication du
+template `.desktop`). Fermer la fenêtre arrête le serveur démarré par ce
+lancement (`--keep-server` pour l'éviter), et `llama-server` meurt avec l'app
+(`PR_SET_PDEATHSIG`).
 Le dépôt est autonome : `app/config.py` pointe sur `vendor/convert.py` et
 `vendor/transcrire.py` (surcharge possible par `EDITTINGHUB_CONVERT_SCRIPT` /
 `EDITTINGHUB_SUBTITLES_SCRIPT`). `EDITTINGHUB_WORKSPACE` n'existe plus.
@@ -77,6 +96,24 @@ Le dépôt est autonome : `app/config.py` pointe sur `vendor/convert.py` et
   puis python3 système (sans whisper → module indisponible)
 - Paramètres : language, model, device, offset, mode, music, prompt
 - Sortie : `SOUS_TITRES/<nom>.srt`
+- **Post-traitement** (`app/services/srt_rewrite.py`, v1.7–1.8) : à la fin du job,
+  tout le lot de `.srt` est réécrit en une passe (`rewrite_batch`) :
+  1–2 mots par bloc regroupés par lien grammatical, ponctuation supprimée
+  (apostrophes contractées gardées), `max_chars` 18 par défaut, timecodes
+  recalculés **continus** (fin d'un bloc = début du suivant), fidélité stricte,
+  gros mots → `*****`. Deux modes : `rules` (déterministe, défaut) et `llm`
+  (frontières proposées par un petit modèle local). Le LLM ne décide **que**
+  des frontières ; toute réponse invalide → repli règles. `POST
+  /api/subtitles/rewrite` réécrit des SRT existants sans retranscrire,
+  `GET /api/subtitles/rewrite/preview` sert l'aperçu avant/après de l'UI.
+  Original sauvegardé en `<nom>.orig.srt` (jamais écrasé, sert de source aux
+  passages suivants → idempotent).
+- **Contrat LLM (v1.8)** : le modèle doit **recopier** les mots en insérant
+  « / » (`la maison / est / grande`). Validation : la suite de mots repliée
+  (minuscules, sans accents) doit être identique à l'entrée, sinon rejet ;
+  un groupe > `max_words` est raboté par `group_words`. Pas de JSON, pas
+  d'indices : les petits modèles y échouent. Testé : Qwen2.5-1.5B OK
+  (1 rejet sur 5 phrases, le reste fidèle), Qwen2.5-3B et LFM3-Omni-2B rejetés.
 
 ### 3. Découpage Automatique de Plans
 - Utilise `scenedetect` (PySceneDetect) directement (pas de subprocess)
@@ -213,6 +250,7 @@ Tests de fumée (à lancer après toute modif backend) :
 ```bash
 .venv/bin/python tests/smoke.py        # unitaire, < 1 s
 .venv/bin/python tests/smoke.py --api  # + HTTP (serveur sur 8005)
+.venv/bin/python tests/test_srt_rewrite.py   # moteur de réécriture SRT (15 tests, hors ligne)
 # venv système si le dépôt est en exFAT : ~/.venvs/edittinghub/bin/python
 # fixture vidéo optionnelle : EH_TEST_VIDEO=/chemin/rush.mp4 (sinon test ignoré)
 ```
@@ -288,6 +326,22 @@ grep -n '^[[:space:]]\+[^#]' <fichier>.py   # doit être vide (aucune ligne inde
   (console + menu Scripts fonctionnent sans mode externe).
 - `pkill -f "uvicorn app.server:app"` tue aussi le shell qui contient la commande :
   utiliser `./stop.sh` (prévu pour ça) ou un motif `[u]vicorn`.
+- **Réécriture SRT** : `.orig.srt` est la source dès qu'il existe (idempotence).
+  Pour repartir du Whisper brut, supprimer `<stem>.orig.srt` puis relancer la
+  transcription.
+- **Le mode LLM ne doit jamais décider du texte** : il recopie les mots avec
+  des « / », et la réponse est acceptée seulement si la suite de mots repliée
+  est identique (sinon repli règles). Ne pas revenir à un contrat « indices » ou
+  « longueurs de groupes » : Qwen 1.5B/3B et LFM3 y échouent. Une réponse sans
+  aucun regroupement est refusée (pire que les règles). Tester un nouveau modèle
+  avec `llm_group_words(split_words("…"))` avant de promettre quoi que ce soit.
+- **Tuer `llama-server` sans se tuer soi-même** : `pkill -f "llama-server"` matche
+  la ligne de commande du shell appelant (il contient le motif) → `pkill -x
+  llama-server` (nom exact) ou `./stop.sh`.
+- `llama-server` est lancé **à la demande** en mode LLM et meurt avec l'app
+  (`PR_SET_PDEATHSIG`) : pas d'orphelin qui tient la VRAM. Ne pas le tuer avec
+  `pkill -f "llama-server"` (le motif est dans la ligne de commande du shell) :
+  `./stop.sh` s'en occupe via l'app.
 
 ## Nouveautés (v1.2.0)
 - **Annulation réelle** : chaque job de conversion/sous-titrage tue le groupe
@@ -382,3 +436,46 @@ grep -n '^[[:space:]]\+[^#]' <fichier>.py   # doit être vide (aucune ligne inde
 - **`main.py`** réduit à une délégation à `run.sh` (une seule logique de
   démarrage).
 - **Version** : 1.6.0 (serveur + footer UI).
+
+## Nouveautés (v1.7.0)
+- **App normale, permanente** : l'entrée de menu + l'icône sont (ré)écrites par
+  `run.sh` à chaque lancement (`--install-desktop`), donc une entrée ne peut
+  plus pointer vers un `Exec` disparu après un déplacement du dépôt. Fermer la
+  fenêtre arrête le serveur lancé par ce lancement (`--keep-server` pour
+  garder). `install.sh` délègue au même code (plus de template dupliqué).
+- **Réécriture SRT** (`app/services/srt_rewrite.py`) : post-traitement
+  automatique de **tout le lot** à la fin du job de sous-titrage. 1–2 mots par
+  bloc, ponctuation retirée (apostrophes contractées conservées), 18 car/ligne
+  par défaut, timecodes continus recalculés, fidélité stricte, gros mots →
+  `*****`. Deux modes : `rules` (déterministe) et `llm` (frontières proposées
+  par un petit modèle local, validées sinon repli règles).
+- **LLM local optionnel** : `llama-server` (llama.cpp) est détecté puis lancé
+  à la demande (`EDITTINGHUB_LLAMA_SERVER`, `EDITTINGHUB_LLM_URL`,
+  `EDITTINGHUB_LLM_MODEL`, `EDITTINGHUB_LLM_NGL`), GGUF cherché dans
+  `~/Téléchargements/Application/Llama.cpp/modèle/`, `~/models/`,
+  `~/.local/share/edittinghub/models/`. Il meurt avec l'app.
+- **API** : `POST /api/subtitles/rewrite` (réécrit des SRT existants sans
+  retranscrire) ; `GET /api/config` expose `srt_rewrite.llm`.
+- **UI** : carte « Réécriture des sous-titres » dans l'onglet Sous-titrage
+  (auto, mode, mots/bloc, car/ligne, lignes, masquage) + bouton
+  « ♻️ Réécrire les SRT ».
+- **Version** : 1.7.0 (serveur + footer UI).
+
+## Nouveautés (v1.8.0)
+- **LLM local installé automatiquement** : `install.sh` télécharge
+  `llama-server` (build Vulkan si pilote Vulkan, sinon CPU) dans
+  `~/.local/share/edittinghub/llama/` et Qwen2.5-1.5B-Instruct Q4_K_M dans
+  `~/.local/share/edittinghub/models/` (reprise de téléchargement, vérif de
+  taille, `--no-llm` pour sauter). `llama-server` reste lancé à la demande.
+- **Contrat LLM robuste** : « recopie les mots avec des / » au lieu d'indices
+  ou de longueurs ; validation mot à mot, groupe trop long raboté par les
+  règles, paquets de 40 mots. Testé : Qwen2.5-1.5B ≈ 1 s/paquet et fiable,
+  Qwen2.5-3B plus lent et moins fiable (rejeté), LFM3-Omni-2B rejeté.
+- **UI réécriture clarifiée** : intro explicite, libellés courts + aides,
+  **aperçu avant/après réel** (`GET /api/subtitles/rewrite/preview`, recalculé
+  à chaque changement de réglage) et état de l'IA locale (prête / installée /
+  absente) via `srt_rewrite.llm.installed` dans `/api/config`.
+- **Modèle géré par l'app prioritaire** sur un GGUF quelconque trouvé dans
+  `~/Téléchargements`.
+- **Version** : 1.8.0 (serveur + footer UI). Tests : 15 moteur SRT + 124 smoke
+  `--api`.

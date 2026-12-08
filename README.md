@@ -1,7 +1,5 @@
 # EdittingHub
 
-<img width="1073" height="967" alt="Capture d’écran du 2026-11-30 20-49-45" src="https://github.com/user-attachments/assets/a546e3a3-fba8-451e-bdba-0d23f71e1ba9" />
-
 Studio de montage **100 % local** (aucun cloud, aucune télémétrie, aucune IA
 distante) qui réunit **sept** outils autour d'une même interface web :
 
@@ -76,6 +74,22 @@ Le sous-titrage, la coupe des blancs et ScriptCheck utilisent Whisper
 Le dépôt est **autonome** : les scripts de conversion et de sous-titrage sont
 embarqués dans `vendor/`. Aucun autre projet n'est nécessaire.
 
+**Regroupement sémantique des sous-titres (v1.8)** : `install.sh` installe
+aussi le petit LLM local, sans rien demander :
+
+- `llama-server` (llama.cpp, ~25 Mo) dans `~/.local/share/edittinghub/llama/`,
+  en build **Vulkan** si un pilote Vulkan est présent (GPU AMD/NVIDIA), sinon
+  en build CPU générique ;
+- le modèle **Qwen2.5-1.5B-Instruct Q4_K_M** (~1,1 Go) dans
+  `~/.local/share/edittinghub/models/`, téléchargé une seule fois.
+
+L'app les trouve toute seule et lance `llama-server` à la demande, uniquement
+en mode « IA locale ». Pour installer sans LLM (ou l'ignorer) :
+
+```bash
+./install.sh --no-llm
+```
+
 Pour utiliser une version externe de ces scripts :
 
 ```bash
@@ -88,20 +102,23 @@ export EDITTINGHUB_SUBTITLES_SCRIPT=/chemin/transcrire.py
 ```bash
 .venv/bin/python tests/smoke.py        # tests unitaires, < 1 s
 .venv/bin/python tests/smoke.py --api  # + tests HTTP (serveur sur 8005)
+.venv/bin/python tests/test_srt_rewrite.py   # moteur de réécriture SRT (hors ligne)
 # venv sur le disque système (exFAT) : ~/.venvs/edittinghub/bin/python
 ```
 
 Couvre le script DaVinci (compilation, frames entiers, collage console), le
 FCPXML, les quatre exports, l'installation dans Resolve, et les contrats des
 modules Conversion / Coupe blancs / ScriptCheck (dont `davinci_install`
-retourne un payload complet, pas `null`).
+retourne un payload complet, pas `null`) / Réécriture SRT.
 
 ### Lancement
 
 ```bash
-./run.sh              # démarre le serveur + ouvre la fenêtre de l'app
-./run.sh --browser    # ouvre un onglet dans le navigateur par défaut
-python3 main.py       # équivalent Python (délègue à run.sh)
+./run.sh                  # démarre le serveur + ouvre la fenêtre de l'app
+./run.sh --browser        # ouvre un onglet dans le navigateur par défaut
+./run.sh --keep-server    # garde le serveur après fermeture de la fenêtre
+./run.sh --install-desktop# (ré)installe seulement l'entrée de menu
+python3 main.py           # équivalent Python (délègue à run.sh)
 ```
 
 `run.sh` démarre le serveur puis ouvre une **fenêtre d'application** (mode
@@ -112,6 +129,11 @@ retombe sur le navigateur par défaut.
 Depuis le menu d'applications, cliquer sur **EdittingHub** fait exactement la
 même chose. L'interface est aussi accessible sur **<http://127.0.0.1:8005>**.
 Le serveur écoute uniquement sur `127.0.0.1` : rien n'est exposé au réseau.
+
+Comme une application normale : fermer la fenêtre arrête le serveur qu'elle a
+démarré (sauf `--keep-server`). L'entrée de menu est **régénérée à chaque
+lancement** (`Exec`, `TryExec`, `Path`, icône) : le dépôt peut être déplacé ou
+copié, l'app reste lançable. `./install.sh` ne fait qu'appeler ce même code.
 
 **Logo** : le clap de cinéma (`app/static/icon.svg`) sert de favicon, de logo
 d'en-tête dans l'interface, d'icône de fenêtre et d'icône de menu / barre des
@@ -138,12 +160,78 @@ Sorties : `CONVERTIS/` (Resolve) et `EXPORT/` (Export), créés à côté des ru
 ### 2. Sous-titrage
 
 Transcription locale (faster-whisper). Paramètres exposés : langue, modèle,
-périphérique (`cpu` / `cuda`), décalage, mode (`parole` / `musique`), prompt.
+périphérique (`cpu` / `gpu`), décalage, mode (`phrases` / `mots`), prompt.
 
 Sortie : `SOUS_TITRES/<nom>.srt`.
 
 > Un trailer purement instrumental échoue volontairement avec
 > « aucune parole détectée » : relancez en mode `musique`.
+
+#### Réécriture automatique des SRT
+
+À la fin du job, **tout le lot est réécrit en une seule passe** (aucun
+aller-retour manuel fichier par fichier) :
+
+- **1 à 2 mots par bloc**, regroupés par lien grammatical (`la maison`,
+  `c'est`, `il va`, `dans le`) — jamais deux mots sans lien ;
+- **ponctuation supprimée** (`. , ! ? : ; …` et guillemets), apostrophe des
+  formes contractées conservée (`c'est`, `j'ai`, `d'un`) ;
+- **timecodes recalculés et continus** : la fin d'un bloc colle au début du
+  suivant, aucun trou. Quand l'horodatage mot à mot n'existe pas, la durée est
+  répartie proportionnellement au nombre de caractères ;
+- **fidélité stricte** : aucun mot ajouté, reformulé ou supprimé ;
+- **gros mots → `*****`** (désactivable) ;
+- réglages : mots par bloc (1–2), caractères par ligne (18 par défaut),
+  lignes par bloc (1–4).
+
+Deux modes de regroupement, au choix dans l'onglet :
+
+| Mode | Ce qu'il fait | Coût |
+|---|---|---|
+| **Règles** (défaut) | Heuristique française déterministe | instantané, aucun modèle |
+| **IA locale** | Un petit modèle (Qwen2.5-1.5B-Instruct, installé par `install.sh`) propose les frontières de groupes | ~1 s par paquet de 40 mots |
+
+Le mode IA ne décide **que** des frontières : la fidélité, la ponctuation et
+les timecodes restent calculés par le code. Le modèle doit **recopier les mots**
+en insérant un séparateur (`la maison / est / grande`) ; sa réponse est acceptée
+seulement si la suite de mots est identique à l'entrée (à la casse et aux
+accents près). Mot ajouté, supprimé, reformulé, serveur muet → repli immédiat
+sur les règles. Un groupe de 3 mots ou plus est raboté par les règles. Le texte
+est envoyé par paquets de 40 mots : un petit modèle perd le fil sur un fichier
+entier, et un paquet raté ne fait perdre que lui.
+
+L'onglet affiche un **aperçu avant/après réel** qui suit les réglages
+(mots par bloc, caractères par ligne, masquage), plus l'état de l'IA locale
+(prête / installée mais pas démarrée / absente).
+
+> **Modèle** : un modèle **texte instruct** de 1 à 3 B est le bon calibre.
+> Qwen2.5-1.5B-Instruct (installé par défaut) répond correctement au format
+> « recopie avec séparateurs » ; Qwen2.5-3B-Instruct, testé, est plus lent et
+> *moins* fiable ici (il « corrige » des mots → réponses rejetées). Les modèles
+> « omni »/audio (LFM3-Omni-2B) échouent aussi : SRT correct, mais sans apport
+> du LLM. Remplacer le modèle :
+> `EDITTINGHUB_LLM_MODEL=/chemin/modele.gguf`.
+
+Le serveur LLM est **lancé tout seul** au besoin (`llama-server` détecté dans
+`~/.local/share/edittinghub/llama/`, le `PATH`, `~/.local/bin`, `~/llama.cpp/build/bin`
+ou via `EDITTINGHUB_LLAMA_SERVER` ; GGUF via `EDITTINGHUB_LLM_MODEL`, sinon
+cherché dans `~/.local/share/edittinghub/models/`, `~/models/`,
+`~/Téléchargements/Application/Llama.cpp/modèle/`). Un serveur déjà lancé est
+réutilisé via `EDITTINGHUB_LLM_URL`. Il meurt avec l'app (pas d'orphelin).
+
+```bash
+# Réécrire des SRT déjà présents, sans retranscrire
+curl -X POST http://127.0.0.1:8005/api/subtitles/rewrite \
+     -H 'Content-Type: application/json' \
+     -d '{"paths":["/chemin/SOUS_TITRES"],"mode":"rules","max_words":2,"max_chars":18}'
+
+# Aperçu « avant / après » sur un échantillon (utilisé par l'UI)
+curl 'http://127.0.0.1:8005/api/subtitles/rewrite/preview?max_words=2&max_chars=18'
+```
+
+Premier passage : l'original est sauvegardé en `<nom>.orig.srt` (jamais
+écrasé). Les passages suivants repartent de ce fichier → la réécriture est
+idempotente.
 
 ### 3. Découpage de plans
 
@@ -288,7 +376,9 @@ Toutes les routes sont locales (`127.0.0.1:8005`).
 | `POST` | `/api/convert/scan` | Liste les fichiers convertibles |
 | `POST` | `/api/convert/start` | Lance un job de conversion |
 | `POST` | `/api/subtitles/scan` | Liste les médias à sous-titrer |
-| `POST` | `/api/subtitles/start` | Lance un job de transcription |
+| `POST` | `/api/subtitles/start` | Lance un job de transcription (+ réécriture du lot) |
+| `POST` | `/api/subtitles/rewrite` | Réécrit des `.srt` existants (règles ou IA locale) |
+| `GET` | `/api/subtitles/rewrite/preview` | Aperçu avant/après sur un échantillon (réglages en query) |
 | `POST` | `/api/scenes/scan` | Liste les vidéos à découper |
 | `POST` | `/api/scenes/detect` | Lance un job de détection de plans |
 | `POST` | `/api/scenes/export` | Export EDL / FCPXML / CSV / ZIP |
@@ -353,7 +443,7 @@ curl -X POST http://127.0.0.1:8005/api/rhythm/export \
 ```
 EdittingHub/
 ├── LICENSE                    # MIT
-├── install.sh                 # Installation : venv, dépendances, icône, entrée de menu
+├── install.sh                 # Installation : venv, deps, icône, menu, LLM local (--no-llm)
 ├── run.sh                     # Lanceur (attend /api/ping, puis ouvre la fenêtre de l'app)
 ├── stop.sh                    # Arrêt propre du serveur
 ├── main.py                    # Lanceur Python (délègue à run.sh)
@@ -382,7 +472,8 @@ EdittingHub/
 │   │   ├── scene_detect.py    # → PySceneDetect
 │   │   ├── audio_beats.py     # → Librosa (analyse beats)
 │   │   ├── autotrim.py        # → Coupe des blancs et hésitations
-│   │   └── rhythm.py          # → Montage au rythme (coupes, plan, exports)
+│   │   ├── rhythm.py          # → Montage au rythme (coupes, plan, exports)
+│   │   └── srt_rewrite.py     # → Réécriture SRT (règles + regroupement LLM local)
 │   └── static/
 │       ├── index.html         # Toute l'UI (CSS + JS inline)
 │       └── icon.svg           # Logo : favicon, en-tête, icône de fenêtre et de menu

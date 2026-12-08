@@ -30,6 +30,7 @@ Endpoints :
 import io
 import itertools
 import os
+import glob
 import shutil
 import subprocess
 import threading
@@ -57,6 +58,7 @@ from app.services.audio_beats import analyze_audio, export_markers
 from app.services.convert import ConvertService
 from app.services.rhythm import build_cut_plan, export_rhythm
 from app.services.scene_detect import detect_scenes, export_cuts
+from app.services import srt_rewrite
 from app.services.subtitles import SubtitleService
 
 # ── Application FastAPI ────────────────────────────────────────────────────
@@ -64,7 +66,7 @@ app = FastAPI(
     title="EdittingHub",
     description="Hub local 100% offline pour montage vidéo — conversion, "
                 "sous-titrage, détection de plans, analyse audio.",
-    version="1.6.0",
+    version="1.8.0",
     docs_url=None,  # désactive l'UI Swagger (UI custom)
     redoc_url=None,
 )
@@ -347,6 +349,20 @@ class SubtitleRequest(BaseModel):
     prompt: Optional[str] = None
     force: bool = False
     jobs: int = 1
+    # Réécriture automatique des .srt produits (post-traitement local).
+    rewrite: bool = True
+    rewrite_mode: str = "rules"       # rules | llm
+    rewrite_max_words: int = 2
+    rewrite_max_chars: int = 18
+    rewrite_max_lines: int = 2
+    rewrite_mask: bool = True
+
+    @field_validator("rewrite_mode")
+    @classmethod
+    def validate_rewrite_mode(cls, v):
+        if v not in ("rules", "llm"):
+            raise ValueError("rewrite_mode doit être 'rules' ou 'llm'")
+        return v
 
     @field_validator("language")
     @classmethod
@@ -360,6 +376,23 @@ class SubtitleRequest(BaseModel):
     def validate_model(cls, v):
         if v not in ("base", "small", "medium", "turbo", "large-v3"):
             raise ValueError("model invalide")
+        return v
+
+
+class SubtitleRewriteRequest(BaseModel):
+    """Réécriture de .srt existants (sans retranscrire)."""
+    paths: list[str] = Field(..., min_length=1)
+    mode: str = "rules"               # rules | llm
+    max_words: int = 2
+    max_chars: int = 18
+    max_lines: int = 2
+    mask: bool = True
+
+    @field_validator("mode")
+    @classmethod
+    def validate_mode(cls, v):
+        if v not in ("rules", "llm"):
+            raise ValueError("mode doit être 'rules' ou 'llm'")
         return v
 
 
@@ -470,6 +503,149 @@ def _subtitle_key(model: str, device: str) -> str:
 
 def _scene_key(downscale_factor: int) -> str:
     return f"ds{max(1, int(downscale_factor or 1))}"
+
+
+# ── Réécriture des .srt (post-traitement 100 % local) ─────────────────────
+SRT_DIR = "SOUS_TITRES"
+
+# Échantillon de l'aperçu UI : deux phrases avec ponctuation, une élision et un
+# groupe nominal, pour montrer le découpage et les timecodes recollés.
+_REWRITE_SAMPLE = (
+    "1\n00:00:00,000 --> 00:00:02,400\n"
+    "Bonjour, c'est la maison de mon père.\n\n"
+    "2\n00:00:04,900 --> 00:00:07,100\n"
+    "Il va dans le train et il mange des fruits frais !\n"
+)
+
+
+def _srt_targets(paths) -> list[str]:
+    """Chemins médias / dossiers / .srt → cibles réelles de la réécriture.
+
+    Un média `…/film.mp4` correspond au SRT écrit par transcrire.py :
+    `…/SOUS_TITRES/film.srt`. Un dossier est fouillé récursivement par
+    `srt_rewrite.rewrite_batch` (sous-dossier SOUS_TITRES inclus).
+    """
+    out: list[str] = []
+    for p in paths or []:
+        p = str(p)
+        if p.lower().endswith(".srt"):
+            out.append(p)
+        elif os.path.isdir(p):
+            sub = os.path.join(p, SRT_DIR)
+            out.append(sub if os.path.isdir(sub) else p)
+        else:
+            out.append(os.path.join(
+                os.path.dirname(p), SRT_DIR,
+                os.path.splitext(os.path.basename(p))[0] + ".srt"))
+    return out
+
+
+def _rewrite_opts(cfg: dict) -> dict:
+    """Options de réécriture depuis la config d'un job ou d'une requête.
+
+    Accepte les deux nommages : `rewrite_*` (config de job) et `*` (endpoint
+    `/api/subtitles/rewrite`).
+    """
+    def pick(name, default):
+        return cfg.get("rewrite_" + name, cfg.get(name, default))
+
+    return {
+        "max_words": max(1, min(2, int(pick("max_words", 2) or 2))),
+        "max_chars": max(6, min(60, int(pick("max_chars", 18) or 18))),
+        "max_lines": max(1, min(4, int(pick("max_lines", 2) or 2))),
+        "mask_profanity": bool(pick("mask", True)),
+        "llm": str(pick("mode", "rules")) == "llm",
+    }
+
+
+def _find_llama_server() -> Optional[str]:
+    """Trouve un binaire `llama-server` (llama.cpp) sans rien installer."""
+    env = os.environ.get("EDITTINGHUB_LLAMA_SERVER")
+    if env and os.path.isfile(env) and os.access(env, os.X_OK):
+        return env
+    found = shutil.which("llama-server")
+    if found:
+        return found
+    patterns = [
+        os.path.expanduser("~/.local/share/edittinghub/llama/llama-server"),
+        os.path.expanduser("~/.local/bin/llama-server"),
+        os.path.expanduser("~/llama.cpp/build/bin/llama-server"),
+        "/etc/ajean/backends/llama.cpp-prebuilt/*/llama-server",
+    ]
+    for pat in patterns:
+        for cand in sorted(glob.glob(pat), reverse=True):
+            if os.access(cand, os.X_OK):
+                return cand
+    return None
+
+
+def _die_with_parent():
+    """Tue le serveur LLM si l'app disparaît (pas de processus orphelin)."""
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, 9)  # PR_SET_PDEATHSIG
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_LLM_PROC = None
+_LLM_LOCK = threading.Lock()
+
+
+def _ensure_llm_server() -> dict:
+    """Démarre `llama-server` en local si le LLM n'est pas déjà joignable.
+
+    Appelé uniquement en mode `llm` : le reste du temps l'app ne charge aucun
+    modèle. Un échec n'est jamais bloquant (l'appelant retombe sur les règles).
+    """
+    global _LLM_PROC
+    st = srt_rewrite.llm_status()
+    if st.get("available"):
+        return st
+    with _LLM_LOCK:
+        st = srt_rewrite.llm_status()
+        if st.get("available"):
+            return st
+        exe = _find_llama_server()
+        model = st.get("model")
+        if not exe or not model:
+            return st
+        url = st.get("url") or "http://127.0.0.1:8477"
+        port = url.rstrip("/").rsplit(":", 1)[-1]
+        cmd = [exe, "-m", str(model), "--host", "127.0.0.1", "--port", str(port),
+               "-c", "4096", "-ngl", os.environ.get("EDITTINGHUB_LLM_NGL", "99"),
+               "-t", str(max(2, runtime.THREAD_BUDGET // 2))]
+        try:
+            _LLM_PROC = subprocess.Popen(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL, preexec_fn=_die_with_parent)
+        except Exception as e:  # noqa: BLE001
+            return {**st, "error": f"Lancement de llama-server impossible : {e}"}
+        for _ in range(60):  # ~30 s max (chargement du GGUF)
+            time.sleep(0.5)
+            st = srt_rewrite.llm_status()
+            if st.get("available"):
+                return {**st, "server": "local"}
+        return {**st, "error": "llama-server n'a pas répondu en 30 s."}
+
+
+def _log_rewrite(job_id: int, report: dict) -> None:
+    """Journalise un rapport `rewrite_batch` dans le job."""
+    for item in report.get("files") or []:
+        name = os.path.basename(str(item.get("dst") or item.get("src") or "?"))
+        if item.get("ok"):
+            st = item.get("stats") or {}
+            extra = f" · {st['masked']} masqué(s)" if st.get("masked") else ""
+            append_log(job_id,
+                       f"[RÉÉCRITURE] {name} : {st.get('cues_in', '?')} → "
+                       f"{st.get('cues_out', '?')} blocs, "
+                       f"{st.get('words', '?')} mots{extra}")
+        else:
+            append_log(job_id, f"[RÉÉCRITURE] Échec {name} : {item.get('error')}")
+    if report.get("llm_fallback"):
+        append_log(job_id,
+                   f"[RÉÉCRITURE] LLM sans réponse valide sur "
+                   f"{report['llm_fallback']} fichier(s) → règles.")
 
 
 def _cleanup_partials(paths, target: str = "resolve") -> list[str]:
@@ -601,6 +777,35 @@ def _run_subtitle_job(job_id: int):
                 progress_callback=progress_cb,
             )
         ended = time.time()
+        # Réécriture du lot EN UNE PASSE (tous les .srt produits), avant de
+        # rendre la main : l'utilisateur récupère des sous-titres prêts.
+        if result["status"] == "done" and cfg.get("rewrite", True):
+            targets = _srt_targets(cfg.get("paths") or [])
+            opts = _rewrite_opts(cfg)
+            label = "LLM local" if opts["llm"] else "règles"
+            set_activity(job_id, hw="cpu",
+                         label=f"Réécriture des sous-titres ({label})")
+            append_log(job_id,
+                       f"[RÉÉCRITURE] Post-traitement SRT ({label}) — "
+                       f"{len(targets)} cible(s), tout d'un coup.")
+            if opts["llm"]:
+                info = _ensure_llm_server()
+                append_log(job_id,
+                           f"[RÉÉCRITURE] LLM : {info.get('url') or 'indisponible'}"
+                           f" · {os.path.basename(str(info.get('model') or '—'))}"
+                           + (f" · {info['error']}" if info.get("error") else ""))
+                if not info.get("available"):
+                    append_log(job_id, "[RÉÉCRITURE] LLM indisponible → "
+                                       "regroupement par règles.")
+            try:
+                report = srt_rewrite.rewrite_batch(targets, **opts)
+                _log_rewrite(job_id, report)
+                result["rewrite"] = report
+            except Exception as rw_err:  # noqa: BLE001
+                # Un SRT non réécrit reste un SRT valide : on n'échoue pas le job.
+                append_log(job_id, f"[RÉÉCRITURE] Échec : {rw_err}")
+                result["rewrite"] = {"ok": 0, "fail": len(targets),
+                                     "error": str(rw_err)}
         update_job(job_id,
                    status=result["status"],
                    result=result,
@@ -1056,6 +1261,10 @@ async def ping():
 @app.get("/api/config")
 async def get_config():
     tools = check_external_tools()
+    llm = srt_rewrite.llm_status()
+    # Le serveur n'est lancé qu'à la demande : « installé » (binaire + GGUF)
+    # suffit pour proposer le mode IA locale, même s'il ne tourne pas encore.
+    llm["installed"] = bool(_find_llama_server() and llm.get("model"))
     return {
         "version": app.version,
         "tools": tools,
@@ -1065,6 +1274,12 @@ async def get_config():
         "subtitle_script": _subtitle_svc.script if _subtitle_svc.available() else None,
         "subtitle_python": _subtitle_svc.python,
         "native_picker": _zenity() is not None,
+        # Réécriture SRT : valeurs par défaut + état du petit LLM local.
+        "srt_rewrite": {
+            "defaults": {"mode": "rules", "max_words": 2, "max_chars": 18,
+                         "max_lines": 2, "mask": True},
+            "llm": llm,
+        },
     }
 
 
@@ -1361,6 +1576,50 @@ async def subtitles_start(req: SubtitleRequest):
     _claim_slot("subtitles", jid)
     threading.Thread(target=_run_subtitle_job, args=(jid,), daemon=True).start()
     return {"id": jid}
+
+
+@app.get("/api/subtitles/rewrite/preview")
+def subtitles_rewrite_preview(max_words: int = 2, max_chars: int = 18,
+                              max_lines: int = 2, mask: bool = True):
+    """Aperçu « avant / après » sur un échantillon, avec les réglages demandés.
+
+    Toujours par règles (instantané) : l'aperçu sert à comprendre les réglages,
+    pas à attendre le LLM.
+    """
+    opts = _rewrite_opts({"max_words": max_words, "max_chars": max_chars,
+                          "max_lines": max_lines, "mask": mask})
+    opts.pop("llm", None)
+    text, stats = srt_rewrite.rewrite_srt(_REWRITE_SAMPLE, **opts)
+    return {"before": _REWRITE_SAMPLE, "after": srt_rewrite.parse_srt(text),
+            "srt": text, "stats": stats}
+
+
+@app.post("/api/subtitles/rewrite")
+def subtitles_rewrite(req: SubtitleRewriteRequest):
+    """Réécrit des .srt existants, sans retranscrire.
+
+    - `mode=rules` : regroupement déterministe (instantané, aucun modèle) ;
+    - `mode=llm`   : regroupement sémantique par le petit LLM local, avec
+      repli automatique sur les règles si le serveur llama.cpp ne répond pas.
+
+    Le premier passage sauvegarde l'original en `<nom>.orig.srt` ; les
+    passages suivants repartent de ce fichier (idempotent).
+    """
+    targets = _srt_targets(req.paths)
+    existing = [t for t in targets if os.path.exists(t)]
+    if not existing:
+        raise HTTPException(
+            status_code=404,
+            detail="Aucun .srt à réécrire pour cette sélection "
+                   "(…/SOUS_TITRES/<nom>.srt attendu).")
+    opts = _rewrite_opts(req.model_dump())
+    llm_info = _ensure_llm_server() if opts["llm"] else srt_rewrite.llm_status()
+    try:
+        report = srt_rewrite.rewrite_batch(existing, **opts)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(e))
+    report["llm"] = llm_info
+    return report
 
 
 # ── Découpage Automatique de Plans ─────────────────────────────────────────

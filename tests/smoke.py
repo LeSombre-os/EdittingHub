@@ -568,6 +568,58 @@ def test_api_modules(base: str) -> None:
             check("scriptcheck scan 400 script vide", exc.code == 400,
                   str(exc.code))
 
+        # 4. réécriture SRT : un média du lot → son SRT dans SOUS_TITRES/
+        try:
+            srt = os.path.join(tmp, "SOUS_TITRES", "src.srt")
+            os.makedirs(os.path.dirname(srt), exist_ok=True)
+            with open(srt, "w", encoding="utf-8") as f:
+                f.write("1\n00:00:00,000 --> 00:00:02,000\n"
+                        "Bonjour, c'est la maison de mon père !\n")
+            status, body = post("/api/subtitles/rewrite",
+                                {"paths": [video], "mode": "rules",
+                                 "max_words": 2, "max_chars": 18}, timeout=60)
+            info = json.loads(body)
+            check("srt rewrite", status == 200, body[:120])
+            check("srt rewrite : fichier traité", info.get("ok") == 1,
+                  info.get("ok"))
+            with open(srt, encoding="utf-8") as f:
+                txt = f.read()
+            check("srt rewrite : blocs séparés", txt.count("-->") >= 3,
+                  txt.count("-->"))
+            check("srt rewrite : ponctuation retirée", "!" not in txt)
+            check("srt rewrite : original sauvegardé",
+                  os.path.isfile(os.path.join(
+                      tmp, "SOUS_TITRES", "src.orig.srt")))
+        except Exception as exc:
+            check("srt rewrite", False, str(exc)[:120])
+        try:
+            post("/api/subtitles/rewrite", {"paths": ["/tmp/eh_absent_dir"]})
+            check("srt rewrite 404 sans srt", False)
+        except urllib.error.HTTPError as exc:
+            check("srt rewrite 404 sans srt", exc.code == 404, str(exc.code))
+
+        # 5. aperçu « avant / après » (utilisé par l'UI, toujours par règles)
+        try:
+            status, body = post("/api/subtitles/rewrite/preview",
+                                {"max_words": 2, "max_chars": 18})
+            check("srt preview POST", False, "GET attendu")
+        except urllib.error.HTTPError:
+            check("srt preview POST", True)
+        try:
+            with urllib.request.urlopen(
+                    base + "/api/subtitles/rewrite/preview?max_words=2&max_chars=18",
+                    timeout=20) as resp:
+                info = json.loads(resp.read())
+            blocks = info.get("after") or []
+            check("srt preview", len(blocks) > 4, len(blocks))
+            check("srt preview : stats", info["stats"]["words"] == 18,
+                  info["stats"].get("words"))
+            check("srt preview : espaces de cues recollés",
+                  all(a["end"] == b["start"] for a, b in zip(blocks, blocks[1:])),
+                  "timecodes continus")
+        except Exception as exc:
+            check("srt preview", False, str(exc)[:120])
+
 
 def test_api_davinci_install(base: str) -> None:
     """Vérifie que /api/audio/davinci/install renvoie bien un payload complet
